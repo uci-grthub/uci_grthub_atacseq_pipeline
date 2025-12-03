@@ -101,6 +101,10 @@ snakemake --dag | dot -Tpng > workflow.png
 # TODO
 1. Summarize peak counts and generate a final report
 2. Integrate downstream analysis (e.g., motif analysis, differential accessibility)
+3. include log files for trimmomatic
+~4. add multiqc step~
+~5. add macs2 config for species~
+6. use bowtie2 grch38+major snvs index
 
 ## Contact
 For questions or issues, contact: kstachel@uci.edu or refer to documentation in the `doc/` folder.
@@ -108,3 +112,4 @@ For questions or issues, contact: kstachel@uci.edu or refer to documentation in 
 ---
 
 *Last updated: August 29, 2025*
+
