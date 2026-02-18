@@ -14,3 +14,7 @@ trimmomatic: "/dfs9/ucightf-lab/kstachel/TOOLS/Trimmomatic-0.39/trimmomatic-0.39
 chrom_sizes: "/dfs9/ucightf-lab/kstachel/TOOLS/REFERENCES/human/hg38.chrom.sizes"  # Chromosome sizes file for hg38
 bedgraph_to_bigwig: "/dfs9/ucightf-lab/kstachel/TOOLS/ucsc_tools/bedGraphToBigWig"  # bedGraphToBigWig executable
 organism: "hs"  # Human genome
+regions_bed: "data/regions_of_interest.bed"  # BED file with regions of interest
+effective_genome_size: 2913022398  # Effective genome size for hg38 (override if needed)
+# Path to a Singularity image containing deeptools/bamCoverage. Can be a local file or absolute path.
+deeptools_sif: "deeptools-3.5.1.sif"

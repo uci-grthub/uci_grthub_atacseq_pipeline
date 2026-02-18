@@ -15,3 +15,6 @@ slurm*
 results/
 src/*.png
 metadata/
+*.gz
+*.sif
+doc/farhoud_faraji_email.md

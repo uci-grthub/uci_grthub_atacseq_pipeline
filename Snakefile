@@ -33,16 +33,31 @@ PICARD_JAR = config["picard_jar"]         # Picard tools jar file
 TRIMMOMATIC_JAR = config["trimmomatic"]   # Trimmomatic jar file
 BEDGRAPH_TO_BIGWIG = config["bedgraph_to_bigwig"]  # Path to bedGraphToBigWig executable
 
+# Analysis configuration (regulatory element annotation and plots)
+ANALYSIS_DIR = "results/analysis"
+ANNOTATION_DIR = f"{ANALYSIS_DIR}/annotations"
+DONUT_DIR = f"{ANALYSIS_DIR}/donut_plots"
+PROMOTER_DIR = f"{ANALYSIS_DIR}/promoter"
+ANALYSIS_GTF = config.get("analysis_gtf", "data/hg38.knownGene.gtf.gz")
+MOORE_CCRE_BED = config.get("moore_cre_bed", "")
+ENCODE_CCRE_BED = config.get("encode_cre_bed", "")
+PROMOTER_WINDOW = int(config.get("promoter_window", 1000))
+
+ANALYSIS_EXTRA = []
+if MOORE_CCRE_BED:
+    ANALYSIS_EXTRA = expand(f"{DONUT_DIR}/{{sample}}_C.png", sample=SAMPLES)
+
 
 # Find all sample prefixes (assuming paired-end: *_trimmed_1P.fq.gz and *_trimmed_2P.fq.gz)
 def get_samples():
     # Detect samples based on trimmed FASTQ files
     r1_files = glob.glob(os.path.join(FASTQ_DIR, "*_1.fq.gz"))
     samples = [os.path.basename(f).replace("_1.fq.gz", "") for f in r1_files]
+    # Exclude any sample named 'all_samples'
+    samples = [s for s in samples if s != "all_samples"]
     return samples
 
 SAMPLES = get_samples()
-print(SAMPLES)  # Print detected sample names
 
 
 # Final target: MACS2 peak files for all samples
@@ -51,7 +66,13 @@ rule all:
         expand(f"{MACS2_DIR}/{{sample}}_macs2_treat_pileup.bw", sample=SAMPLES),
         expand(f"{BOWTIE2_DIR}/{{sample}}_bowtie2.bam", sample=SAMPLES),
         expand(f"{BEDTOOLS_DIR}/{{sample}}_bedGraph.bedGraph", sample=SAMPLES),
-        report = f"{OUTPUT_DIR}/multiqc_report.html"
+        f"{OUTPUT_DIR}/multiqc_report.html",
+        f"{BEDTOOLS_DIR}/all_samples_regions_coverage.tsv",
+        expand(f"{DONUT_DIR}/{{sample}}_A.png", sample=SAMPLES),
+        expand(f"{DONUT_DIR}/{{sample}}_B.png", sample=SAMPLES),
+        expand(f"{PROMOTER_DIR}/{{sample}}_promoter_peaks.tsv", sample=SAMPLES),
+        *ANALYSIS_EXTRA
+        
 
 rule fastqc:
     input:
@@ -196,7 +217,6 @@ rule bam_chr_filter:
         """
 
 
-# Call peaks using MACS2
 rule macs2:
     input:
         cleaned_bam = f"{BOWTIE2_DIR}/{{sample}}_cleaned.bam"
@@ -218,6 +238,46 @@ rule macs2:
         echo DONE
         module unload macs/2.2.7.1
         """
+
+
+# Generate coverage table for each sample with logging
+rule coverage_table:
+    input:
+        bedgraph = f"{BEDTOOLS_DIR}/{{sample}}_bedGraph.bedGraph",
+        regions = config["regions_bed"]
+    output:
+        table = f"{BEDTOOLS_DIR}/{{sample}}_regions_coverage.tsv"
+    log:
+        out = f"logs/bedtools_genomecov/coverage_table-{{sample}}.out",
+        err = f"logs/bedtools_genomecov/coverage_table-{{sample}}.err"
+    params:
+        script = "src/coverage_table.py"
+    threads: 8
+    resources:
+        cpus = 8,
+        partition = "standard",
+        account = "sbsandme_lab",
+        mem_mb = 48000
+    shell:
+        """
+        python {params.script} --bedgraph {input.bedgraph} --regions {input.regions} --output {output.table} > {log.out} 2> {log.err}
+        """
+
+# Compile all per-sample coverage tables into one file
+rule coverage_table_all_samples:
+    input:
+        tables = expand(f"{BEDTOOLS_DIR}/{{sample}}_regions_coverage.tsv", sample=SAMPLES)
+    output:
+        all_table = f"{BEDTOOLS_DIR}/all_samples_regions_coverage.tsv"
+    run:
+        import pandas as pd
+        dfs = []
+        for fn in input.tables:
+            df = pd.read_csv(fn, sep='\t')
+            sample = fn.split('/')[-1].split('_regions_coverage.tsv')[0]
+            df.insert(0, 'sample', sample)
+            dfs.append(df)
+        pd.concat(dfs).to_csv(output.all_table, sep='\t', index=False)
 
 ## Convert MACS2 bedGraph to bigWig
 rule bedgraphtobigwig:
@@ -248,11 +308,15 @@ rule multiqc:
         account = "sbsandme_lab"
     shell:
         """
+        rm multiqc_report.html || true
+        rm -rf multiqc_data || true
         module load singularity/3.11.3
         singularity run /dfs9/ucightf-lab/kstachel/TOOLS/multiqc-1.20.sif multiqc {FASTQC_DIR} {BOWTIE2_DIR} -o {OUTPUT_DIR}
         module unload singularity/3.11.3
         """
 
+
+# Robust and clear bedtools_genomecov rule
 rule bedtools_genomecov:
     input:
         cleaned_bam = f"{BOWTIE2_DIR}/{{sample}}_cleaned.bam",
@@ -261,31 +325,50 @@ rule bedtools_genomecov:
         bedgraph = f"{BEDTOOLS_DIR}/{{sample}}_bedGraph.bedGraph",
         scale_factor = f"{BEDTOOLS_DIR}/{{sample}}_scale_factor.txt",
         versions = f"{BEDTOOLS_DIR}/{{sample}}_versions.txt"
+    log:
+        out = f"logs/bedtools_genomecov/bedtools_genomecov-sample={{sample}}.out",
+        err = f"logs/bedtools_genomecov/bedtools_genomecov-sample={{sample}}.err"
     params:
-        pe = lambda wildcards: '' if config.get('single_end', False) else '-pc'
+        effective = lambda wildcards: config.get('effective_genome_size'),
+        sif = lambda wildcards: config.get('deeptools_sif', 'deeptools-3.5.1.sif')
     threads: 4
     resources:
         mem_mb = 8000
     shell:
-        """
-        module load bedtools2/2.30.0
-        SCALE_FACTOR=$(grep '[0-9] mapped (' {input.flagstat} | awk '{{print 1000000/$1}}')
-        echo $SCALE_FACTOR > {output.scale_factor}
+        r'''
+        set -euo pipefail
 
-        bedtools genomecov \
-            -ibam {input.cleaned_bam} \
-            -bg \
-            -scale $SCALE_FACTOR \
-            {params.pe} \
-            > tmp.bg
+        mkdir -p {BEDTOOLS_DIR}
 
-        bedtools sort -i tmp.bg > {output.bedgraph}
-        rm tmp.bg
+        # Ensure the Singularity image exists
+        if [[ ! -f "{params.sif}" ]]; then
+            echo "ERROR: Singularity image {params.sif} not found. Place the image or set config.yaml:deeptools_sif" >&2
+            exit 1
+        fi
 
+        # Use bamCoverage from the Singularity image with RPGC normalization
+        if [[ -z "{params.effective}" ]]; then
+            echo "ERROR: effective_genome_size not set in config.yaml" >&2
+            exit 1
+        fi
+
+        singularity exec {params.sif} \
+            bamCoverage -b {input.cleaned_bam} \
+            --outFileFormat bedgraph \
+            --binSize 1 \
+            --normalizeUsing RPGC \
+            --effectiveGenomeSize {params.effective} \
+            --numberOfProcessors {threads} \
+            -o {output.bedgraph}
+
+        # Record the normalization/scale info
+        echo "normalization: RPGC" > {output.scale_factor}
+        echo "effective_genome_size: {params.effective}" >> {output.scale_factor}
+
+        # Record versions (from inside the container)
         echo "bedtools_genomecov:" > {output.versions}
-        echo "    bedtools: $(bedtools --version | sed -e 's/bedtools v//g')" >> {output.versions}
-        module unload bedtools2/2.30.0
-        """
+        echo "    deeptools: $(singularity exec {params.sif} bamCoverage --version 2>&1 | head -n1)" >> {output.versions}
+        '''
 
 rule quarto_report:
     input:
@@ -295,7 +378,177 @@ rule quarto_report:
     threads: 1
     shell:
         """
-        module load quarto/1.3.450 || true
-        quarto render {input} --to html --output {output}
-        module unload quarto/1.3.450 || true
+        """
+
+    # ---------- Regulatory element annotation & plots ----------
+
+rule prepare_gtf_features:
+    input:
+        gtf = ANALYSIS_GTF
+    output:
+        transcripts = f"{ANNOTATION_DIR}/transcripts.bed",
+        exons = f"{ANNOTATION_DIR}/exons.bed",
+        utr5 = f"{ANNOTATION_DIR}/five_prime_utr.bed",
+        utr3 = f"{ANNOTATION_DIR}/three_prime_utr.bed",
+        utr = f"{ANNOTATION_DIR}/utr.bed",
+        noncoding = f"{ANNOTATION_DIR}/noncoding_transcripts.bed",
+        tss = f"{ANNOTATION_DIR}/tss_1bp.bed",
+        promoter = f"{ANNOTATION_DIR}/promoter_{PROMOTER_WINDOW}bp.bed"
+    input:
+        script = "src/gtf_to_feature_beds.py"
+    params:
+        outdir = ANNOTATION_DIR,
+        promoter_window = PROMOTER_WINDOW
+    shell:
+        r"""
+        mkdir -p {params.outdir}
+        python src/gtf_to_feature_beds.py \
+          --gtf {input.gtf} \
+          --outdir {params.outdir} \
+          --promoter-window {params.promoter_window}
+                # Ensure BED outputs are sorted for downstream bedtools operations
+                sort -k1,1 -k2,2n {params.outdir}/transcripts.bed -o {params.outdir}/transcripts.bed.sorted || true
+                mv {params.outdir}/transcripts.bed.sorted {params.outdir}/transcripts.bed || true
+                sort -k1,1 -k2,2n {params.outdir}/exons.bed -o {params.outdir}/exons.bed.sorted || true
+                mv {params.outdir}/exons.bed.sorted {params.outdir}/exons.bed || true
+                sort -k1,1 -k2,2n {params.outdir}/five_prime_utr.bed -o {params.outdir}/five_prime_utr.bed.sorted || true
+                mv {params.outdir}/five_prime_utr.bed.sorted {params.outdir}/five_prime_utr.bed || true
+                sort -k1,1 -k2,2n {params.outdir}/three_prime_utr.bed -o {params.outdir}/three_prime_utr.bed.sorted || true
+                mv {params.outdir}/three_prime_utr.bed.sorted {params.outdir}/three_prime_utr.bed || true
+                sort -k1,1 -k2,2n {params.outdir}/utr.bed -o {params.outdir}/utr.bed.sorted || true
+                mv {params.outdir}/utr.bed.sorted {params.outdir}/utr.bed || true
+                sort -k1,1 -k2,2n {params.outdir}/noncoding_transcripts.bed -o {params.outdir}/noncoding_transcripts.bed.sorted || true
+                mv {params.outdir}/noncoding_transcripts.bed.sorted {params.outdir}/noncoding_transcripts.bed || true
+                sort -k1,1 -k2,2n {params.outdir}/tss_1bp.bed -o {params.outdir}/tss_1bp.bed.sorted || true
+                mv {params.outdir}/tss_1bp.bed.sorted {params.outdir}/tss_1bp.bed || true
+                sort -k1,1 -k2,2n {params.outdir}/promoter_{params.promoter_window}bp.bed -o {params.outdir}/promoter_{params.promoter_window}bp.bed.sorted || true
+                mv {params.outdir}/promoter_{params.promoter_window}bp.bed.sorted {params.outdir}/promoter_{params.promoter_window}bp.bed || true
+                """
+
+rule annotate_peaks_ab:
+    input:
+        peaks = f"{MACS2_DIR}/{{sample}}_macs2_peaks.narrowPeak",
+        transcripts = f"{ANNOTATION_DIR}/transcripts.bed",
+        exons = f"{ANNOTATION_DIR}/exons.bed",
+        utr5 = f"{ANNOTATION_DIR}/five_prime_utr.bed",
+        utr3 = f"{ANNOTATION_DIR}/three_prime_utr.bed",
+        utr = f"{ANNOTATION_DIR}/utr.bed",
+        noncoding = f"{ANNOTATION_DIR}/noncoding_transcripts.bed",
+        tss = f"{ANNOTATION_DIR}/tss_1bp.bed",
+        promoter = f"{ANNOTATION_DIR}/promoter_{PROMOTER_WINDOW}bp.bed"
+    output:
+        A = f"{ANNOTATION_DIR}/{{sample}}_A.tsv",
+        B = f"{ANNOTATION_DIR}/{{sample}}_B.tsv"
+    input:
+        script = "src/annotate_peaks.py"
+    log:
+        out = f"logs/annotate_peaks/annotate_peaks-{{sample}}.out",
+        err = f"logs/annotate_peaks/annotate_peaks-{{sample}}.err"
+    params:
+        sample = "{sample}"
+    shell:
+                r"""
+                module load bedtools2/2.30.0
+                python src/annotate_peaks.py \
+                    --peaks {input.peaks} \
+                    --transcripts {input.transcripts} \
+                    --exons {input.exons} \
+                    --utr5 {input.utr5} \
+                    --utr3 {input.utr3} \
+                    --utr {input.utr} \
+                    --noncoding {input.noncoding} \
+                    --tss {input.tss} \
+                    --promoter {input.promoter} \
+                    --out-a {output.A} \
+                    --out-b {output.B} \
+                    > {log.out} 2> {log.err}
+                module unload bedtools2/2.30.0
+                """
+
+rule annotate_peaks_c:
+    input:
+        peaks = f"{MACS2_DIR}/{{sample}}_macs2_peaks.narrowPeak",
+        cre = MOORE_CCRE_BED
+    output:
+        C = f"{ANNOTATION_DIR}/{{sample}}_C.tsv"
+    input:
+        script = "src/annotate_peaks.py"
+    log:
+        out = f"logs/annotate_peaks/annotate_peaks-{{sample}}.out",
+        err = f"logs/annotate_peaks/annotate_peaks-{{sample}}.err"
+    run:
+        if not MOORE_CCRE_BED:
+            raise ValueError("config.yaml is missing moore_cre_bed for cCRE annotation")
+        shell(
+            r"""
+            module load bedtools2/2.30.0
+            python src/annotate_peaks.py \
+              --peaks {input.peaks} \
+              --moore-cre {input.cre} \
+              --out-c {output.C} \
+              > {log.out} 2> {log.err}
+            module unload bedtools2/2.30.0
+            """
+        )
+
+rule donut_plots_ab:
+    input:
+        A = f"{ANNOTATION_DIR}/{{sample}}_A.tsv",
+        B = f"{ANNOTATION_DIR}/{{sample}}_B.tsv"
+    output:
+        A = f"{DONUT_DIR}/{{sample}}_A.png",
+        B = f"{DONUT_DIR}/{{sample}}_B.png"
+    params:
+        sample = "{sample}"
+    input:
+        script = "src/donut_plot.py"
+    shell:
+        r"""
+        mkdir -p {DONUT_DIR}
+        python src/donut_plot.py --input {input.A} --output {output.A} --title "{params.sample} - Genomic region"
+        python src/donut_plot.py --input {input.B} --output {output.B} --title "{params.sample} - Distance to TSS"
+        """
+
+rule donut_plots_c:
+    input:
+        C = f"{ANNOTATION_DIR}/{{sample}}_C.tsv"
+    output:
+        C = f"{DONUT_DIR}/{{sample}}_C.png"
+    params:
+        sample = "{sample}"
+    input:
+        script = "src/donut_plot.py"
+    run:
+        if not MOORE_CCRE_BED:
+            raise ValueError("config.yaml is missing moore_cre_bed for cCRE annotation")
+        shell(
+            r"""
+            mkdir -p {DONUT_DIR}
+            python src/donut_plot.py --input {input.C} --output {output.C} --title "{params.sample} - cCRE"
+            """
+        )
+
+rule promoter_peak_table:
+    input:
+        peaks = f"{MACS2_DIR}/{{sample}}_macs2_peaks.narrowPeak",
+        promoter = f"{ANNOTATION_DIR}/promoter_{PROMOTER_WINDOW}bp.bed"
+    output:
+        table = f"{PROMOTER_DIR}/{{sample}}_promoter_peaks.tsv"
+    params:
+        sample = "{sample}"
+    input:
+        script = "src/promoter_peak_table.py"
+    log:
+        out = f"logs/promoter_peak_table/promoter_peak_table-{{sample}}.out",
+        err = f"logs/promoter_peak_table/promoter_peak_table-{{sample}}.err"
+    shell:
+        r"""
+        mkdir -p {PROMOTER_DIR}
+        module load bedtools2/2.30.0
+        python src/promoter_peak_table.py \
+          --peaks {input.peaks} \
+          --promoter {input.promoter} \
+          --sample {params.sample} \
+          --output {output.table}
+        module unload bedtools2/2.30.0
         """
