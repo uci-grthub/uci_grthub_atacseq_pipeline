@@ -25,6 +25,13 @@ This directory contains a Snakemake workflow for processing bulk ATAC-seq data. 
 - `src/`: Additional scripts and source files for data processing and analysis.
 - `tmp/`: Temporary files generated during workflow execution.
 
+## Installation
+
+```bash
+git clone https://github.com/uci-grthub/uci_grthub_atacseq_pipeline.git
+cd uci_grthub_atacseq_pipeline
+```
+
 ## Usage
 
 ### 1. Prerequisites
