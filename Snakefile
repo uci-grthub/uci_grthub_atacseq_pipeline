@@ -63,7 +63,7 @@ if MOORE_CCRE_BED:
 rule all:
     input:
         expand(f"{MACS2_DIR}/{{sample}}_macs2_treat_pileup.bw", sample=SAMPLES),
-        expand(f"{BOWTIE2_DIR}/{{sample}}_bowtie2.bam", sample=SAMPLES),
+        expand(f"{BOWTIE2_DIR}/{{sample}}_cleaned.bam", sample=SAMPLES),
         expand(f"{BEDTOOLS_DIR}/{{sample}}_bedGraph.bedGraph", sample=SAMPLES),
         f"{OUTPUT_DIR}/multiqc_report.html",
         f"{BEDTOOLS_DIR}/all_samples_regions_coverage.tsv",
@@ -100,10 +100,10 @@ rule trimmomatic:
         r1 = f"{FASTQ_DIR}/{{sample}}_1.fq.gz",
         r2 = f"{FASTQ_DIR}/{{sample}}_2.fq.gz"
     output:
-        r1_paired = f"{TRIMMED_DIR}/{{sample}}_trimmed_1P.fq.gz",
-        r1_unpaired = f"{TRIMMED_DIR}/{{sample}}_trimmed_1U.fq.gz",
-        r2_paired = f"{TRIMMED_DIR}/{{sample}}_trimmed_2P.fq.gz",
-        r2_unpaired = f"{TRIMMED_DIR}/{{sample}}_trimmed_2U.fq.gz"
+        r1_paired = temp(f"{TRIMMED_DIR}/{{sample}}_trimmed_1P.fq.gz"),
+        r1_unpaired = temp(f"{TRIMMED_DIR}/{{sample}}_trimmed_1U.fq.gz"),
+        r2_paired = temp(f"{TRIMMED_DIR}/{{sample}}_trimmed_2P.fq.gz"),
+        r2_unpaired = temp(f"{TRIMMED_DIR}/{{sample}}_trimmed_2U.fq.gz")
     benchmark:
         "benchmarks/trimmomatic/{sample}.tsv"
     params:
@@ -133,7 +133,7 @@ rule bowtie2_align:
         trimmed_1p = f"{TRIMMED_DIR}/{{sample}}_trimmed_1P.fq.gz",
         trimmed_2p = f"{TRIMMED_DIR}/{{sample}}_trimmed_2P.fq.gz"
     output:
-        bam = f"{BOWTIE2_DIR}/{{sample}}_bowtie2.bam",
+        bam = temp(f"{BOWTIE2_DIR}/{{sample}}_bowtie2.bam"),
         log = f"{BOWTIE2_DIR}/{{sample}}_alignment.log"
     benchmark:
         "benchmarks/bowtie2_align/{sample}.tsv"
@@ -183,9 +183,9 @@ rule picard_dedup_index:
     input:
         sorted_bam = f"{BOWTIE2_DIR}/{{sample}}_noexclu.sorted.bam"
     output:
-        dedup_bam = f"{BOWTIE2_DIR}/{{sample}}_dedup_reads.bam",
+        dedup_bam = temp(f"{BOWTIE2_DIR}/{{sample}}_dedup_reads.bam"),
         metrics = f"{BOWTIE2_DIR}/{{sample}}_metrics.txt",
-        dedup_bam_index = f"{BOWTIE2_DIR}/{{sample}}_dedup_reads.bam.bai"
+        dedup_bam_index = temp(f"{BOWTIE2_DIR}/{{sample}}_dedup_reads.bam.bai")
     benchmark:
         "benchmarks/picard_dedup_index/{sample}.tsv"
     params:
