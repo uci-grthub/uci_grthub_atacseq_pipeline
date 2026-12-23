@@ -63,7 +63,7 @@ if MOORE_CCRE_BED:
 rule all:
     input:
         expand(f"{MACS2_DIR}/{{sample}}_macs2_treat_pileup.bw", sample=SAMPLES),
-        expand(f"{BOWTIE2_DIR}/{{sample}}_bowtie2.bam", sample=SAMPLES),
+        expand(f"{BOWTIE2_DIR}/{{sample}}_cleaned.bam", sample=SAMPLES),
         expand(f"{BEDTOOLS_DIR}/{{sample}}_bedGraph.bedGraph", sample=SAMPLES),
         f"{OUTPUT_DIR}/multiqc_report.html",
         f"{BEDTOOLS_DIR}/all_samples_regions_coverage.tsv",
@@ -82,6 +82,8 @@ rule fastqc:
         r1_zip = f"{FASTQC_DIR}/{{sample}}_1_fastqc.zip",
         r2_html = f"{FASTQC_DIR}/{{sample}}_2_fastqc.html",
         r2_zip = f"{FASTQC_DIR}/{{sample}}_2_fastqc.zip"
+    benchmark:
+        "benchmarks/fastqc/{sample}.tsv"
     params:
         outdir = FASTQC_DIR
     threads: 4
@@ -98,10 +100,12 @@ rule trimmomatic:
         r1 = f"{FASTQ_DIR}/{{sample}}_1.fq.gz",
         r2 = f"{FASTQ_DIR}/{{sample}}_2.fq.gz"
     output:
-        r1_paired = f"{TRIMMED_DIR}/{{sample}}_trimmed_1P.fq.gz",
-        r1_unpaired = f"{TRIMMED_DIR}/{{sample}}_trimmed_1U.fq.gz",
-        r2_paired = f"{TRIMMED_DIR}/{{sample}}_trimmed_2P.fq.gz",
-        r2_unpaired = f"{TRIMMED_DIR}/{{sample}}_trimmed_2U.fq.gz"
+        r1_paired = temp(f"{TRIMMED_DIR}/{{sample}}_trimmed_1P.fq.gz"),
+        r1_unpaired = temp(f"{TRIMMED_DIR}/{{sample}}_trimmed_1U.fq.gz"),
+        r2_paired = temp(f"{TRIMMED_DIR}/{{sample}}_trimmed_2P.fq.gz"),
+        r2_unpaired = temp(f"{TRIMMED_DIR}/{{sample}}_trimmed_2U.fq.gz")
+    benchmark:
+        "benchmarks/trimmomatic/{sample}.tsv"
     params:
         adapters = ADAPTERS,
         outdir = TRIMMED_DIR,
@@ -129,8 +133,10 @@ rule bowtie2_align:
         trimmed_1p = f"{TRIMMED_DIR}/{{sample}}_trimmed_1P.fq.gz",
         trimmed_2p = f"{TRIMMED_DIR}/{{sample}}_trimmed_2P.fq.gz"
     output:
-        bam = f"{BOWTIE2_DIR}/{{sample}}_bowtie2.bam",
+        bam = temp(f"{BOWTIE2_DIR}/{{sample}}_bowtie2.bam"),
         log = f"{BOWTIE2_DIR}/{{sample}}_alignment.log"
+    benchmark:
+        "benchmarks/bowtie2_align/{sample}.tsv"
     threads: 8
     params:
         index = BOWTIE2_INDEX
@@ -156,6 +162,8 @@ rule samtools_filter_sort:
         blacklist = BLACKLIST
     output:
         sorted_bam = temp(f"{BOWTIE2_DIR}/{{sample}}_noexclu.sorted.bam")
+    benchmark:
+        "benchmarks/samtools_filter_sort/{sample}.tsv"
     threads: 8
     resources:
         mem_mb = 48000
@@ -175,9 +183,11 @@ rule picard_dedup_index:
     input:
         sorted_bam = f"{BOWTIE2_DIR}/{{sample}}_noexclu.sorted.bam"
     output:
-        dedup_bam = f"{BOWTIE2_DIR}/{{sample}}_dedup_reads.bam",
+        dedup_bam = temp(f"{BOWTIE2_DIR}/{{sample}}_dedup_reads.bam"),
         metrics = f"{BOWTIE2_DIR}/{{sample}}_metrics.txt",
-        dedup_bam_index = f"{BOWTIE2_DIR}/{{sample}}_dedup_reads.bam.bai"
+        dedup_bam_index = temp(f"{BOWTIE2_DIR}/{{sample}}_dedup_reads.bam.bai")
+    benchmark:
+        "benchmarks/picard_dedup_index/{sample}.tsv"
     params:
         picard_jar = PICARD_JAR
     threads: 2
@@ -202,6 +212,8 @@ rule bam_chr_filter:
     output:
         cleaned_bam = f"{BOWTIE2_DIR}/{{sample}}_cleaned.bam",
         cleaned_bam_index = f"{BOWTIE2_DIR}/{{sample}}_cleaned.bam.bai"
+    benchmark:
+        "benchmarks/bam_chr_filter/{sample}.tsv"
     threads: 8
     resources:
         mem_mb = 48000
@@ -222,6 +234,8 @@ rule macs2:
     output:
         peaks = f"{MACS2_DIR}/{{sample}}_macs2_peaks.narrowPeak",
         bedgraph = f"{MACS2_DIR}/{{sample}}_macs2_treat_pileup.bdg"
+    benchmark:
+        "benchmarks/macs2/{sample}.tsv"
     params:
         outdir = MACS2_DIR,
         organism = config["organism"]
@@ -246,6 +260,8 @@ rule coverage_table:
         regions = config["regions_bed"]
     output:
         table = f"{BEDTOOLS_DIR}/{{sample}}_regions_coverage.tsv"
+    benchmark:
+        "benchmarks/coverage_table/{sample}.tsv"
     log:
         out = f"logs/bedtools_genomecov/coverage_table-{{sample}}.out",
         err = f"logs/bedtools_genomecov/coverage_table-{{sample}}.err"
@@ -268,6 +284,8 @@ rule coverage_table_all_samples:
         tables = expand(f"{BEDTOOLS_DIR}/{{sample}}_regions_coverage.tsv", sample=SAMPLES)
     output:
         all_table = f"{BEDTOOLS_DIR}/all_samples_regions_coverage.tsv"
+    benchmark:
+        "benchmarks/coverage_table_all_samples/coverage_table_all_samples.tsv"
     run:
         import pandas as pd
         dfs = []
@@ -284,6 +302,8 @@ rule bedgraphtobigwig:
         bedgraph = f"{MACS2_DIR}/{{sample}}_macs2_treat_pileup.bdg"
     output:
         bigwig = f"{MACS2_DIR}/{{sample}}_macs2_treat_pileup.bw"
+    benchmark:
+        "benchmarks/bedgraphtobigwig/{sample}.tsv"
     params:
         chrom_sizes = config["chrom_sizes"],  # Add chrom_sizes to config.yaml
         bedgraph_to_bigwig = BEDGRAPH_TO_BIGWIG  # Path to bedGraphToBigWig executable
@@ -299,6 +319,8 @@ rule multiqc:
         expand(f"{BOWTIE2_DIR}/{{sample}}_alignment.log", sample=SAMPLES)
     output:
         report = f"{OUTPUT_DIR}/multiqc_report.html"
+    benchmark:
+        "benchmarks/multiqc/multiqc.tsv"
     threads: 2
     resources:
         mem_mb = 4000,
@@ -323,6 +345,8 @@ rule bedtools_genomecov:
         bedgraph = f"{BEDTOOLS_DIR}/{{sample}}_bedGraph.bedGraph",
         scale_factor = f"{BEDTOOLS_DIR}/{{sample}}_scale_factor.txt",
         versions = f"{BEDTOOLS_DIR}/{{sample}}_versions.txt"
+    benchmark:
+        "benchmarks/bedtools_genomecov/{sample}.tsv"
     log:
         out = f"logs/bedtools_genomecov/bedtools_genomecov-sample={{sample}}.out",
         err = f"logs/bedtools_genomecov/bedtools_genomecov-sample={{sample}}.err"
@@ -373,6 +397,8 @@ rule quarto_report:
         "results/250909_0925Bio-02_SmitQ_ATACseq_report.qmd"
     output:
         "results/250909_0925Bio-02_SmitQ_ATACseq_report.html"
+    benchmark:
+        "benchmarks/quarto_report/quarto_report.tsv"
     threads: 1
     shell:
         """
@@ -392,6 +418,8 @@ rule prepare_gtf_features:
         noncoding = f"{ANNOTATION_DIR}/noncoding_transcripts.bed",
         tss = f"{ANNOTATION_DIR}/tss_1bp.bed",
         promoter = f"{ANNOTATION_DIR}/promoter_{PROMOTER_WINDOW}bp.bed"
+    benchmark:
+        "benchmarks/prepare_gtf_features/prepare_gtf_features.tsv"
     input:
         script = "src/gtf_to_feature_beds.py"
     params:
@@ -437,6 +465,8 @@ rule annotate_peaks_ab:
     output:
         A = f"{ANNOTATION_DIR}/{{sample}}_A.tsv",
         B = f"{ANNOTATION_DIR}/{{sample}}_B.tsv"
+    benchmark:
+        "benchmarks/annotate_peaks_ab/{sample}.tsv"
     input:
         script = "src/annotate_peaks.py"
     log:
@@ -469,6 +499,8 @@ rule annotate_peaks_c:
         cre = MOORE_CCRE_BED
     output:
         C = f"{ANNOTATION_DIR}/{{sample}}_C.tsv"
+    benchmark:
+        "benchmarks/annotate_peaks_c/{sample}.tsv"
     input:
         script = "src/annotate_peaks.py"
     log:
@@ -496,6 +528,8 @@ rule donut_plots_ab:
     output:
         A = f"{DONUT_DIR}/{{sample}}_A.png",
         B = f"{DONUT_DIR}/{{sample}}_B.png"
+    benchmark:
+        "benchmarks/donut_plots_ab/{sample}.tsv"
     params:
         sample = "{sample}"
     input:
@@ -512,6 +546,8 @@ rule donut_plots_c:
         C = f"{ANNOTATION_DIR}/{{sample}}_C.tsv"
     output:
         C = f"{DONUT_DIR}/{{sample}}_C.png"
+    benchmark:
+        "benchmarks/donut_plots_c/{sample}.tsv"
     params:
         sample = "{sample}"
     input:
@@ -532,6 +568,8 @@ rule promoter_peak_table:
         promoter = f"{ANNOTATION_DIR}/promoter_{PROMOTER_WINDOW}bp.bed"
     output:
         table = f"{PROMOTER_DIR}/{{sample}}_promoter_peaks.tsv"
+    benchmark:
+        "benchmarks/promoter_peak_table/{sample}.tsv"
     params:
         sample = "{sample}"
     input:
