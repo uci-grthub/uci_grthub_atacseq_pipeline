@@ -43,12 +43,7 @@ MOORE_CCRE_BED = config.get("moore_cre_bed", "")
 ENCODE_CCRE_BED = config.get("encode_cre_bed", "")
 PROMOTER_WINDOW = int(config.get("promoter_window", 1000))
 
-ANALYSIS_EXTRA = []
-if MOORE_CCRE_BED:
-    ANALYSIS_EXTRA = expand(f"{DONUT_DIR}/{{sample}}_C.png", sample=SAMPLES)
-
-
-# Find all sample prefixes (assuming paired-end: *_trimmed_1P.fq.gz and *_trimmed_2P.fq.gz)
+# Sample names from the paired FASTQs (*_1.fq.gz)
 def get_samples():
     # Detect samples based on trimmed FASTQ files
     r1_files = glob.glob(os.path.join(FASTQ_DIR, "*_1.fq.gz"))
@@ -58,6 +53,10 @@ def get_samples():
     return samples
 
 SAMPLES = get_samples()
+
+ANALYSIS_EXTRA = []
+if MOORE_CCRE_BED:
+    ANALYSIS_EXTRA = expand(f"{DONUT_DIR}/{{sample}}_C.png", sample=SAMPLES)
 
 
 # Final target: MACS2 peak files for all samples
@@ -181,14 +180,14 @@ rule picard_dedup_index:
         dedup_bam_index = f"{BOWTIE2_DIR}/{{sample}}_dedup_reads.bam.bai"
     params:
         picard_jar = PICARD_JAR
-    threads: 8
+    threads: 2
     resources:
-        mem_mb = 48000
+        mem_mb = 16000
     shell:
         """
         module load samtools/1.10
         module load picard-tools/2.27.1
-        java -Xmx2g -jar {params.picard_jar} MarkDuplicates \
+        java -Xmx12g -jar {params.picard_jar} MarkDuplicates \
         INPUT={input.sorted_bam} OUTPUT={output.dedup_bam} METRICS_FILE={output.metrics} REMOVE_DUPLICATES=True
         samtools index {output.dedup_bam}
         module unload samtools/1.10
@@ -209,7 +208,7 @@ rule bam_chr_filter:
     shell:
         """
         module load samtools/1.10
-        samtools view -b {input.dedup_bam} \
+        samtools view -@ {threads} -b {input.dedup_bam} \
         chr1 chr2 chr3 chr4 chr5 chr6 chr7 chr8 chr9 chr10 chr11 chr12 chr13 chr14 chr15 chr16 \
         chr17 chr18 chr19 chr20 chr21 chr22 chrX > {output.cleaned_bam}
         samtools index {output.cleaned_bam}
@@ -226,7 +225,7 @@ rule macs2:
     params:
         outdir = MACS2_DIR,
         organism = config["organism"]
-    threads: 8
+    threads: 1
     resources:
         mem_mb = 48000
     shell:
@@ -252,9 +251,9 @@ rule coverage_table:
         err = f"logs/bedtools_genomecov/coverage_table-{{sample}}.err"
     params:
         script = "src/coverage_table.py"
-    threads: 8
+    threads: 1
     resources:
-        cpus = 8,
+        cpus = 1,
         partition = "standard",
         account = "sbsandme_lab",
         mem_mb = 48000
@@ -319,8 +318,7 @@ rule multiqc:
 # Robust and clear bedtools_genomecov rule
 rule bedtools_genomecov:
     input:
-        cleaned_bam = f"{BOWTIE2_DIR}/{{sample}}_cleaned.bam",
-        flagstat = f"{BOWTIE2_DIR}/{{sample}}_flagstat.txt"
+        cleaned_bam = f"{BOWTIE2_DIR}/{{sample}}_cleaned.bam"
     output:
         bedgraph = f"{BEDTOOLS_DIR}/{{sample}}_bedGraph.bedGraph",
         scale_factor = f"{BEDTOOLS_DIR}/{{sample}}_scale_factor.txt",
